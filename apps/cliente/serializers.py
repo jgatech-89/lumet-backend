@@ -192,17 +192,41 @@ class ClienteEmpresaDetalleModalSerializer(serializers.ModelSerializer):
         )
 
 
-TIPOS_PRODUCTO_LISTADO = ('Luz', 'Gas', 'Luz y Gas')
-_TIPOS_PRODUCTO_NORM = {t.lower(): t for t in TIPOS_PRODUCTO_LISTADO}
+SERVICIOS_CONTEO_LISTADO = ('Energía', 'ONG', 'Telefonía')
 
 
-def _conteo_productos_por_tipo(cliente):
-    """Cuenta ClienteEmpresa activos por tipo de producto (Luz, Gas, Luz y Gas)."""
-    counts = {t: 0 for t in TIPOS_PRODUCTO_LISTADO}
+def _norm_servicio_nombre(nombre):
+    n = (nombre or '').strip().lower()
+    if n in ('energía', 'energia'):
+        return 'Energía'
+    if n == 'ong':
+        return 'ONG'
+    if n in ('telefonía', 'telefonia'):
+        return 'Telefonía'
+    return None
+
+
+def _tipo_servicio_cliente_empresa(ce):
+    """
+    Tipo de servicio (Energía/CUPS, ONG, Telefonía) desde Empresa.
+    ClienteEmpresa.empresa o Servicio.empresa — no confundir con servicio.nombre (Endesa, Repsol…).
+    """
+    if ce.empresa_id and ce.empresa:
+        tipo = _norm_servicio_nombre(ce.empresa.nombre)
+        if tipo:
+            return tipo
+    if ce.servicio_id and ce.servicio and getattr(ce.servicio, 'empresa', None):
+        return _norm_servicio_nombre(ce.servicio.empresa.nombre)
+    return None
+
+
+def _conteo_productos_por_servicio(cliente):
+    """Cuenta ClienteEmpresa activos por tipo de servicio (Energía, ONG, Telefonía)."""
+    counts = {s: 0 for s in SERVICIOS_CONTEO_LISTADO}
     for ce in cliente.cliente_empresas.all():
         if ce.estado != '1':
             continue
-        tipo = _TIPOS_PRODUCTO_NORM.get((ce.producto or '').strip().lower())
+        tipo = _tipo_servicio_cliente_empresa(ce)
         if tipo:
             counts[tipo] += 1
     return counts
@@ -211,9 +235,9 @@ def _conteo_productos_por_tipo(cliente):
 class ClienteSerializer(serializers.ModelSerializer):
     estado_venta = serializers.SerializerMethodField()
     vendedor_nombre = serializers.SerializerMethodField()
-    productos_luz = serializers.SerializerMethodField()
-    productos_gas = serializers.SerializerMethodField()
-    productos_luz_y_gas = serializers.SerializerMethodField()
+    productos_cups = serializers.SerializerMethodField()
+    productos_ong = serializers.SerializerMethodField()
+    productos_telefonia = serializers.SerializerMethodField()
 
     class Meta:
         model = Cliente
@@ -234,9 +258,9 @@ class ClienteSerializer(serializers.ModelSerializer):
             'estado',
             'estado_venta',
             'vendedor_nombre',
-            'productos_luz',
-            'productos_gas',
-            'productos_luz_y_gas',
+            'productos_cups',
+            'productos_ong',
+            'productos_telefonia',
             'servicio_id',
             'producto',
             'usuario_registra',
@@ -246,19 +270,19 @@ class ClienteSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['usuario_registra', 'usuario_elimina', 'fecha_registro', 'fecha_elimina']
 
-    def _conteo_productos(self, obj):
-        if not hasattr(obj, '_conteo_productos_cache'):
-            obj._conteo_productos_cache = _conteo_productos_por_tipo(obj)
-        return obj._conteo_productos_cache
+    def _conteo_por_servicio(self, obj):
+        if not hasattr(obj, '_conteo_servicio_cache'):
+            obj._conteo_servicio_cache = _conteo_productos_por_servicio(obj)
+        return obj._conteo_servicio_cache
 
-    def get_productos_luz(self, obj):
-        return self._conteo_productos(obj)['Luz']
+    def get_productos_cups(self, obj):
+        return self._conteo_por_servicio(obj)['Energía']
 
-    def get_productos_gas(self, obj):
-        return self._conteo_productos(obj)['Gas']
+    def get_productos_ong(self, obj):
+        return self._conteo_por_servicio(obj)['ONG']
 
-    def get_productos_luz_y_gas(self, obj):
-        return self._conteo_productos(obj)['Luz y Gas']
+    def get_productos_telefonia(self, obj):
+        return self._conteo_por_servicio(obj)['Telefonía']
 
     def get_estado_venta(self, obj):
         h = obj.historial_estados_venta.filter(activo=True).first()

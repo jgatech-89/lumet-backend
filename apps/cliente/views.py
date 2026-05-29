@@ -1,6 +1,6 @@
 import io
 from django.http import HttpResponse
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, Fill, PatternFill, Alignment, Border, Side
 from rest_framework import viewsets, status
@@ -340,7 +340,10 @@ class ClienteViewSet(viewsets.ModelViewSet):
             Prefetch(
                 'cliente_empresas',
                 queryset=ClienteEmpresa.objects.filter(estado='1')
-                .select_related('empresa', 'servicio', 'usuario_registra', 'vendedor', 'cerrador')
+                .select_related(
+                    'empresa', 'servicio', 'servicio__empresa',
+                    'usuario_registra', 'vendedor', 'cerrador',
+                )
                 .prefetch_related(
                     Prefetch(
                         'historial_estados_venta',
@@ -371,11 +374,25 @@ class ClienteViewSet(viewsets.ModelViewSet):
             serializer = self.get_serializer(page, many=True)
             response = self.get_paginated_response(serializer.data)
             page_ids = [obj.pk for obj in page]
-            productos_qs = ClienteEmpresa.objects.filter(estado='1')
-            response.data['productos_pagina'] = (
-                productos_qs.filter(cliente_id__in=page_ids).count() if page_ids else 0
+            productos_filtrados = ClienteEmpresa.objects.filter(
+                estado='1', cliente__in=queryset
             )
-            response.data['productos_total'] = productos_qs.count()
+            page_productos = productos_filtrados.filter(cliente_id__in=page_ids) if page_ids else productos_filtrados.none()
+            q_energia = (
+                Q(empresa__nombre__iexact='Energía') | Q(empresa__nombre__iexact='Energia')
+                | Q(servicio__empresa__nombre__iexact='Energía') | Q(servicio__empresa__nombre__iexact='Energia')
+            )
+            q_ong = Q(empresa__nombre__iexact='ONG') | Q(servicio__empresa__nombre__iexact='ONG')
+            q_telefonia = (
+                Q(empresa__nombre__iexact='Telefonía') | Q(empresa__nombre__iexact='Telefonia')
+                | Q(servicio__empresa__nombre__iexact='Telefonía') | Q(servicio__empresa__nombre__iexact='Telefonia')
+            )
+            response.data['productos_pagina_cups'] = page_productos.filter(q_energia).count()
+            response.data['productos_pagina_ong'] = page_productos.filter(q_ong).count()
+            response.data['productos_pagina_telefonia'] = page_productos.filter(q_telefonia).count()
+            response.data['productos_total_cups'] = productos_filtrados.filter(q_energia).count()
+            response.data['productos_total_ong'] = productos_filtrados.filter(q_ong).count()
+            response.data['productos_total_telefonia'] = productos_filtrados.filter(q_telefonia).count()
             return response
         serializer = self.get_serializer(queryset, many=True)
         return Response(serializer.data)
