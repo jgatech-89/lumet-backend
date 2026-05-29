@@ -364,6 +364,22 @@ class ClienteViewSet(viewsets.ModelViewSet):
             return ClienteUpdateSerializer
         return ClienteSerializer
 
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            response = self.get_paginated_response(serializer.data)
+            page_ids = [obj.pk for obj in page]
+            productos_qs = ClienteEmpresa.objects.filter(estado='1')
+            response.data['productos_pagina'] = (
+                productos_qs.filter(cliente_id__in=page_ids).count() if page_ids else 0
+            )
+            response.data['productos_total'] = productos_qs.count()
+            return response
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data)
+
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
         instance.estado = '0'

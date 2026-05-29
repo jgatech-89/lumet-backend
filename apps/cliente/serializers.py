@@ -192,9 +192,28 @@ class ClienteEmpresaDetalleModalSerializer(serializers.ModelSerializer):
         )
 
 
+TIPOS_PRODUCTO_LISTADO = ('Luz', 'Gas', 'Luz y Gas')
+_TIPOS_PRODUCTO_NORM = {t.lower(): t for t in TIPOS_PRODUCTO_LISTADO}
+
+
+def _conteo_productos_por_tipo(cliente):
+    """Cuenta ClienteEmpresa activos por tipo de producto (Luz, Gas, Luz y Gas)."""
+    counts = {t: 0 for t in TIPOS_PRODUCTO_LISTADO}
+    for ce in cliente.cliente_empresas.all():
+        if ce.estado != '1':
+            continue
+        tipo = _TIPOS_PRODUCTO_NORM.get((ce.producto or '').strip().lower())
+        if tipo:
+            counts[tipo] += 1
+    return counts
+
+
 class ClienteSerializer(serializers.ModelSerializer):
     estado_venta = serializers.SerializerMethodField()
     vendedor_nombre = serializers.SerializerMethodField()
+    productos_luz = serializers.SerializerMethodField()
+    productos_gas = serializers.SerializerMethodField()
+    productos_luz_y_gas = serializers.SerializerMethodField()
 
     class Meta:
         model = Cliente
@@ -215,6 +234,9 @@ class ClienteSerializer(serializers.ModelSerializer):
             'estado',
             'estado_venta',
             'vendedor_nombre',
+            'productos_luz',
+            'productos_gas',
+            'productos_luz_y_gas',
             'servicio_id',
             'producto',
             'usuario_registra',
@@ -223,6 +245,20 @@ class ClienteSerializer(serializers.ModelSerializer):
             'fecha_elimina',
         ]
         read_only_fields = ['usuario_registra', 'usuario_elimina', 'fecha_registro', 'fecha_elimina']
+
+    def _conteo_productos(self, obj):
+        if not hasattr(obj, '_conteo_productos_cache'):
+            obj._conteo_productos_cache = _conteo_productos_por_tipo(obj)
+        return obj._conteo_productos_cache
+
+    def get_productos_luz(self, obj):
+        return self._conteo_productos(obj)['Luz']
+
+    def get_productos_gas(self, obj):
+        return self._conteo_productos(obj)['Gas']
+
+    def get_productos_luz_y_gas(self, obj):
+        return self._conteo_productos(obj)['Luz y Gas']
 
     def get_estado_venta(self, obj):
         h = obj.historial_estados_venta.filter(activo=True).first()
