@@ -28,6 +28,8 @@ from .serializers import (
     ClienteEmpresaDetalleModalSerializer,
     ClienteActualizarProductoSerializer,
     _cambiar_estado_venta,
+    _conteo_cups_cliente,
+    _conteo_cups_cliente_empresa,
 )
 from .filters import ClienteFilter
 
@@ -223,6 +225,7 @@ def _productos_para_excel(cliente):
                 'producto': ce.producto or '',
                 'estado_venta': _estado_venta_por_producto(cliente, ce),
                 'vendedor': _vendedor_por_producto(cliente, ce),
+                'numero_cups': _conteo_cups_cliente_empresa(ce),
             }
             for ce in empresas
         ]
@@ -238,6 +241,7 @@ def _productos_para_excel(cliente):
         'producto': producto,
         'estado_venta': estado_venta,
         'vendedor': vendedor,
+        'numero_cups': _conteo_cups_cliente(cliente),
     }]
 
 
@@ -378,19 +382,23 @@ class ClienteViewSet(viewsets.ModelViewSet):
                 estado='1', cliente__in=queryset
             )
             page_productos = productos_filtrados.filter(cliente_id__in=page_ids) if page_ids else productos_filtrados.none()
-            q_energia = (
-                Q(empresa__nombre__iexact='Energía') | Q(empresa__nombre__iexact='Energia')
-                | Q(servicio__empresa__nombre__iexact='Energía') | Q(servicio__empresa__nombre__iexact='Energia')
-            )
             q_ong = Q(empresa__nombre__iexact='ONG') | Q(servicio__empresa__nombre__iexact='ONG')
             q_telefonia = (
                 Q(empresa__nombre__iexact='Telefonía') | Q(empresa__nombre__iexact='Telefonia')
                 | Q(servicio__empresa__nombre__iexact='Telefonía') | Q(servicio__empresa__nombre__iexact='Telefonia')
             )
-            response.data['productos_pagina_cups'] = page_productos.filter(q_energia).count()
+            cups_registrados = FormularioCliente.objects.filter(
+                estado='1',
+                cliente__in=queryset,
+            ).filter(
+                Q(nombre_campo__icontains='cups') | Q(nombre_campo__icontains='cup'),
+            ).filter(
+                Q(cliente_empresa__isnull=True) | Q(cliente_empresa__estado='1'),
+            )
+            response.data['productos_pagina_cups'] = cups_registrados.filter(cliente_id__in=page_ids).count()
             response.data['productos_pagina_ong'] = page_productos.filter(q_ong).count()
             response.data['productos_pagina_telefonia'] = page_productos.filter(q_telefonia).count()
-            response.data['productos_total_cups'] = productos_filtrados.filter(q_energia).count()
+            response.data['productos_total_cups'] = cups_registrados.count()
             response.data['productos_total_ong'] = productos_filtrados.filter(q_ong).count()
             response.data['productos_total_telefonia'] = productos_filtrados.filter(q_telefonia).count()
             return response
@@ -716,7 +724,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
         """
         Exporta clientes a Excel: una fila por producto.
         Columnas: NOMBRE, TIPO IDENTIFICACIÓN, NÚMERO IDENTIFICACIÓN, TELÉFONO, CORREO,
-        SERVICIO, COMPAÑÍA ACTUAL, TIPO PRODUCTO, ESTADO VENTA, VENDEDOR.
+        NÚMERO DE CUPS, SERVICIO, COMPAÑÍA ACTUAL, TIPO PRODUCTO, ESTADO VENTA, VENDEDOR.
         Estado de venta y vendedor por producto. Datos del cliente unificados con merge vertical.
         """
         queryset = self.filter_queryset(self.get_queryset())
@@ -730,7 +738,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
         # SERVICIO = antes "Tipo de empresa"; COMPAÑÍA ACTUAL = antes "Tipo de servicio"; orden: SERVICIO | COMPAÑÍA ACTUAL | TIPO PRODUCTO
         headers = [
             'NOMBRE', 'TIPO IDENTIFICACIÓN', 'NÚMERO IDENTIFICACIÓN', 'TELÉFONO', 'CORREO ELECTRÓNICO O CARTA',
-            'SERVICIO', 'COMPAÑÍA ACTUAL', 'TIPO PRODUCTO',
+            'NÚMERO DE CUPS', 'SERVICIO', 'COMPAÑÍA ACTUAL', 'TIPO PRODUCTO',
             'ESTADO VENTA', 'VENDEDOR',
         ]
         ws.append(headers)
@@ -752,6 +760,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
                         _mayus(c.numero_identificacion),
                         _mayus(c.telefono),
                         _mayus(c.correo_electronico_o_carta),
+                        prod.get('numero_cups', 0),
                         _mayus(prod['empresa_nombre']),
                         _mayus(prod['servicio_nombre']),
                         _mayus(prod['producto']),
@@ -761,6 +770,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
                 else:
                     ws.append([
                         '', '', '', '', '',
+                        prod.get('numero_cups', 0),
                         _mayus(prod['empresa_nombre']),
                         _mayus(prod['servicio_nombre']),
                         _mayus(prod['producto']),
@@ -792,7 +802,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
             cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
             cell.border = thin_border
 
-        column_widths = [22, 18, 20, 14, 28, 22, 22, 22, 16, 22]
+        column_widths = [22, 18, 20, 14, 28, 14, 22, 22, 22, 16, 22]
         for col, width in enumerate(column_widths, start=1):
             ws.column_dimensions[ws.cell(row=1, column=col).column_letter].width = width
 

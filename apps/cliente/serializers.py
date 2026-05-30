@@ -220,6 +220,38 @@ def _tipo_servicio_cliente_empresa(ce):
     return None
 
 
+def _es_campo_cups(nombre):
+    n = (nombre or '').lower()
+    return 'cups' in n or 'cup' in n
+
+
+def _conteo_cups_cliente_empresa(cliente_empresa):
+    """Cuenta campos CUPS registrados en un producto (ClienteEmpresa)."""
+    count = 0
+    for r in cliente_empresa.respuestas_formulario.all():
+        if r.estado != '1':
+            continue
+        if not _es_campo_cups(r.nombre_campo):
+            continue
+        count += 1
+    return count
+
+
+def _conteo_cups_cliente(cliente):
+    """Cuenta campos CUPS registrados (p. ej. CUPS LUZ + CUPS GAS en un mismo producto = 2)."""
+    ces_activos = {ce.pk for ce in cliente.cliente_empresas.all()}
+    count = 0
+    for r in cliente.respuestas_formulario.all():
+        if r.estado != '1':
+            continue
+        if not _es_campo_cups(r.nombre_campo):
+            continue
+        if r.cliente_empresa_id is not None and r.cliente_empresa_id not in ces_activos:
+            continue
+        count += 1
+    return count
+
+
 def _conteo_productos_por_servicio(cliente):
     """Cuenta ClienteEmpresa activos por tipo de servicio (Energía, ONG, Telefonía)."""
     counts = {s: 0 for s in SERVICIOS_CONTEO_LISTADO}
@@ -276,7 +308,9 @@ class ClienteSerializer(serializers.ModelSerializer):
         return obj._conteo_servicio_cache
 
     def get_productos_cups(self, obj):
-        return self._conteo_por_servicio(obj)['Energía']
+        if not hasattr(obj, '_conteo_cups_cache'):
+            obj._conteo_cups_cache = _conteo_cups_cliente(obj)
+        return obj._conteo_cups_cache
 
     def get_productos_ong(self, obj):
         return self._conteo_por_servicio(obj)['ONG']
