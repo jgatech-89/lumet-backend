@@ -325,7 +325,7 @@ class OpcionesCampoPorNombreAPIView(APIView):
             empresa_id = servicio_id = None
 
         # Para "producto": buscar también Productos, Tipo producto, tipo de producto
-        nombres_producto = ['producto', 'Productos', 'Tipo producto', 'tipo de producto']
+        nombres_producto = ['producto', 'Productos', 'Tipo producto', 'tipo de producto', 'Tipo Producto']
         # Para "tipo_cliente": buscar también Tipo de cliente, Tipo Cliente, tipo cliente
         nombres_tipo_cliente = ['tipo_cliente', 'Tipo de cliente', 'Tipo Cliente', 'tipo cliente']
         nombre_lower = nombre.lower().strip()
@@ -359,12 +359,25 @@ class OpcionesCampoPorNombreAPIView(APIView):
                 | Q(empresa_id__isnull=True, servicio_id__isnull=True)
             ).order_by('-empresa_id', '-servicio_id')
             campo = qs.first()
-            if not campo:
-                return Response([])
-            opciones = list(
-                campo.opciones.filter(activo=True).order_by('orden', 'id').values('value', 'label')
-            )
-            return Response([{'value': o['value'], 'label': o['label']} for o in opciones])
+            if campo:
+                opciones = list(
+                    campo.opciones.filter(activo=True).order_by('orden', 'id').values('value', 'label')
+                )
+                return Response([{'value': o['value'], 'label': o['label']} for o in opciones])
+            # Sin campo específico para ese servicio: mismas opciones que importación Excel
+            from apps.formularios.models import CampoOpcion
+            opciones_qs = CampoOpcion.objects.filter(
+                campo__in=Campo.objects.filter(fecha_elimina__isnull=True, tipo='select').filter(q_nombres),
+                activo=True,
+                estado='1',
+            ).order_by('orden', 'id').values('value', 'label')
+            seen = {}
+            for o in opciones_qs:
+                v = (o.get('value') or '').strip()
+                l = (o.get('label') or v or '').strip()
+                if v and v not in seen:
+                    seen[v] = {'value': v, 'label': l or v}
+            return Response(list(seen.values()))
         elif empresa_id is not None:
             qs = qs.filter(
                 Q(empresa_id=empresa_id) | Q(empresa_id__isnull=True)

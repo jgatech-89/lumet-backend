@@ -531,22 +531,24 @@ class ClienteCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({
                 'cuenta_bancaria': 'La cuenta bancaria debe tener mínimo 22 números y 2 letras.'
             })
-        if cuenta and Cliente.objects.filter(
-            cuenta_bancaria__iexact=cuenta,
-            estado='1',
-            fecha_elimina__isnull=True,
-        ).exists():
-            raise serializers.ValidationError({
-                'cuenta_bancaria': 'Ya existe un cliente con esta cuenta bancaria.'
-            })
-        if numero_id and Cliente.objects.filter(
-            numero_identificacion__iexact=numero_id,
-            estado='1',
-            fecha_elimina__isnull=True,
-        ).exists():
-            raise serializers.ValidationError({
-                'numero_identificacion': 'Ya existe un cliente creado con este número de identificación.'
-            })
+        if cuenta and not self.context.get('importar_excel_upsert'):
+            if Cliente.objects.filter(
+                cuenta_bancaria__iexact=cuenta,
+                estado='1',
+                fecha_elimina__isnull=True,
+            ).exists():
+                raise serializers.ValidationError({
+                    'cuenta_bancaria': 'Ya existe un cliente con esta cuenta bancaria.'
+                })
+        if numero_id and not self.context.get('importar_excel_upsert'):
+            if Cliente.objects.filter(
+                numero_identificacion__iexact=numero_id,
+                estado='1',
+                fecha_elimina__isnull=True,
+            ).exists():
+                raise serializers.ValidationError({
+                    'numero_identificacion': 'Ya existe un cliente creado con este número de identificación.'
+                })
 
         servicio_id = attrs.get('servicio_id')
         respuestas = attrs.get('respuestas', [])

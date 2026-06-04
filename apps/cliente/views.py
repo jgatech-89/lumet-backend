@@ -17,7 +17,7 @@ from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
 
 from apps.formularios.services import get_campos_formulario
-from .excel_import import run_excel_import
+from .excel_import import run_excel_import, build_plantilla_excel
 from .models import Cliente, FormularioCliente, HistorialEstadoVenta, ClienteEmpresa
 from .serializers import (
     ClienteSerializer,
@@ -852,252 +852,26 @@ class ClienteViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='descargar-plantilla')
     def descargar_plantilla(self, request):
         """
-        Descarga plantilla Excel para importación masiva de clientes.
-        Columnas: Nombre completo, Tipo identificación (NIE/PAS/DNI/CIF), Nº identificación,
-        Cuenta bancaria, Dirección, Teléfono, Correo o carta o papel, Compañía anterior,
-        Compañía actual (selector), Producto, CUPS LUZ, CUPS GAS, Tipo cliente,
-        Mantenimiento (opcional si/no), Fibra (opcional).
+        Descarga plantilla Excel para importación masiva.
+        Query param tipo: cups (default) | telefonia
         """
-        from apps.core.choices import TIPO_IDENTIFICACION
-        from apps.formularios.models import Campo as CampoForm
-        from apps.servicio.models import Servicio as ServicioModel
-        from django.db.models import Q
-        from openpyxl.worksheet.datavalidation import DataValidation
-
-        wb = Workbook()
-        ws = wb.active
-        ws.title = 'Clientes'
-
-        headers = [
-            'Nombre completo',
-            'Tipo identificación',
-            'Número identificación',
-            'Cuenta bancaria',
-            'Dirección',
-            'Teléfono',
-            'Correo o carta o papel',
-            'Compañía anterior',
-            'Compañía actual',
-            'Producto',
-            'CUPS LUZ',
-            'CUPS GAS',
-            'Tipo cliente',
-            'Mantenimiento',
-            'Fibra',
-        ]
-        ws.append(headers)
-
-        # Estilo encabezado
-        header_fill = PatternFill(start_color='1e3a5f', end_color='1e3a5f', fill_type='solid')
-        header_font = Font(bold=True, color='FFFFFF', size=11)
-        thin_border = Border(
-            left=Side(style='thin'),
-            right=Side(style='thin'),
-            top=Side(style='thin'),
-            bottom=Side(style='thin'),
-        )
-        for col, _ in enumerate(headers, start=1):
-            cell = ws.cell(row=1, column=col)
-            cell.fill = header_fill
-            cell.font = header_font
-            cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
-            cell.border = thin_border
-
-        # Obtener productos para ejemplo (antes de crear hoja Opciones)
-        nombres_producto = ['producto', 'Productos', 'Tipo producto', 'tipo de producto']
-        q_producto = Q()
-        for n in nombres_producto:
-            q_producto |= Q(nombre__iexact=n)
-        campos_producto_ej = CampoForm.objects.filter(
-            fecha_elimina__isnull=True, tipo='select'
-        ).filter(q_producto).prefetch_related('opciones')
-        primer_producto = ''
-        for cp in campos_producto_ej:
-            op = cp.opciones.filter(activo=True, estado='1').order_by('orden', 'id').first()
-            if op:
-                primer_producto = (op.value or op.label or '').strip()
-                break
-
-        # Obtener opciones Tipo de cliente (campo select en Configuración)
-        nombres_tipo_cliente = [
-            'tipo_cliente', 'tipo de cliente', 'Tipo de cliente', 'Tipo Cliente', 'tipo cliente', 'Tipo cliente',
-        ]
-        q_tipo_cliente = Q()
-        for n in nombres_tipo_cliente:
-            q_tipo_cliente |= Q(nombre__iexact=n)
-        campos_tipo_cliente = CampoForm.objects.filter(
-            fecha_elimina__isnull=True, tipo='select'
-        ).filter(q_tipo_cliente).prefetch_related('opciones')
-        tipo_cliente_opciones = []
-        for ctc in campos_tipo_cliente:
-            for op in ctc.opciones.filter(activo=True, estado='1').order_by('orden', 'id'):
-                v = (op.value or op.label or '').strip()
-                if v and v not in tipo_cliente_opciones:
-                    tipo_cliente_opciones.append(v)
-
-        # Obtener opciones Fibra (campo select en Configuración)
-        nombres_fibra = ['fibra', 'Fibra']
-        q_fibra = Q()
-        for n in nombres_fibra:
-            q_fibra |= Q(nombre__iexact=n)
-        campos_fibra = CampoForm.objects.filter(
-            fecha_elimina__isnull=True, tipo='select'
-        ).filter(q_fibra).prefetch_related('opciones')
-        fibra_opciones_lista = []
-        nombre_campo_fibra = ''
-        for cf in campos_fibra:
-            nombre_campo_fibra = cf.nombre
-            for op in cf.opciones.filter(activo=True, estado='1').order_by('orden', 'id'):
-                v = (op.value or op.label or '').strip()
-                if v and v not in fibra_opciones_lista:
-                    fibra_opciones_lista.append(v)
-
-        # Fila de ejemplo (campos opcionales vacíos por defecto)
-        ws.append([
-            'Juan Pérez',
-            'DNI',
-            '12345678A',
-            'ES12 3456 7890 1234 5678 90',
-            'Calle Ejemplo 123',
-            '600123456',
-            'ejemplo@correo.com',
-            'Empresa anterior S.L.',
-            'Nombre compañía actual',
-            primer_producto or '',
-            '',
-            '',
-            '',
-            '',
-            '',
-        ])
-
-        # Hoja Opciones con valores válidos para validación
-        ws_opciones = wb.create_sheet('Opciones', 1)
-        ws_opciones['A1'] = 'Tipo identificación'
-        for i, (val, _) in enumerate(TIPO_IDENTIFICACION, start=2):
-            ws_opciones.cell(row=i, column=1, value=val)
-        ws_opciones['B1'] = 'Compañías actuales'
-        servicios = ServicioModel.objects.filter(estado='1', fecha_elimina__isnull=True).order_by('nombre')
-        for i, s in enumerate(servicios, start=2):
-            ws_opciones.cell(row=i, column=2, value=s.nombre or '')
-        ws_opciones['C1'] = 'Mantenimiento'
-        ws_opciones['C2'] = 'si'
-        ws_opciones['C3'] = 'no'
-        ws_opciones['D1'] = 'Productos'
-        campos_producto = CampoForm.objects.filter(
-            fecha_elimina__isnull=True, tipo='select'
-        ).filter(q_producto).prefetch_related('opciones')
-        productos_vistos = {}
-        row_prod = 2
-        for cp in campos_producto:
-            for op in cp.opciones.filter(activo=True, estado='1').order_by('orden', 'id'):
-                v = (op.value or op.label or '').strip()
-                if v and v not in productos_vistos:
-                    productos_vistos[v] = True
-                    ws_opciones.cell(row=row_prod, column=4, value=v)
-                    row_prod += 1
-
-        # Fibra (col E en Opciones) - opciones del campo select Fibra
-        ws_opciones['E1'] = 'Fibra'
-        row_fibra = 2
-        for v in fibra_opciones_lista:
-            ws_opciones.cell(row=row_fibra, column=5, value=v)
-            row_fibra += 1
-        ws_opciones['F1'] = 'Tipo cliente'
-        row_tc = 2
-        for v in tipo_cliente_opciones:
-            ws_opciones.cell(row=row_tc, column=6, value=v)
-            row_tc += 1
-
-        # Validación de datos: Tipo identificación (col B)
-        tipo_opts = ','.join(v[0] for v in TIPO_IDENTIFICACION)
-        dv_tipo = DataValidation(
-            type='list',
-            formula1=f'"{tipo_opts}"',
-            allow_blank=True,
-        )
-        dv_tipo.add(f'B2:B1000')
-        ws.add_data_validation(dv_tipo)
-
-        # Validación: Compañía actual (col I) - referencia a hoja Opciones
-        if servicios.exists():
-            n_serv = servicios.count() + 1
-            dv_comp = DataValidation(
-                type='list',
-                formula1=f"Opciones!$B$2:$B${n_serv}",
-                allow_blank=True,
-            )
-            dv_comp.add('I2:I1000')
-            ws.add_data_validation(dv_comp)
-
-        # Validación: Producto (col J) - referencia a hoja Opciones
-        if productos_vistos:
-            n_prod = row_prod
-            dv_prod = DataValidation(
-                type='list',
-                formula1=f"Opciones!$D$2:$D${n_prod}",
-                allow_blank=True,
-            )
-            dv_prod.add('J2:J1000')
-            ws.add_data_validation(dv_prod)
-
-        # Validación: Tipo cliente (col M) - opciones del backend
-        if tipo_cliente_opciones:
-            n_tc = row_tc
-            dv_tc = DataValidation(
-                type='list',
-                formula1=f"Opciones!$F$2:$F${n_tc}",
-                allow_blank=True,
-            )
-            dv_tc.add('M2:M1000')
-            ws.add_data_validation(dv_tc)
-
-        # Validación: Mantenimiento (col N) - opcional, no obligatorio
-        dv_mant = DataValidation(type='list', formula1='"si,no"', allow_blank=True)
-        dv_mant.add('N2:N1000')
-        ws.add_data_validation(dv_mant)
-
-        # Validación: Fibra (col O) - opcional, opciones del campo en Configuración
-        if fibra_opciones_lista:
-            n_fibra = row_fibra
-            dv_fibra = DataValidation(
-                type='list',
-                formula1=f"Opciones!$E$2:$E${n_fibra}",
-                allow_blank=True,
-            )
-            dv_fibra.add('O2:O1000')
-            ws.add_data_validation(dv_fibra)
-
-        column_widths = [22, 18, 18, 28, 28, 14, 24, 22, 28, 18, 20, 20, 18, 14, 14]
-        for col, width in enumerate(column_widths, start=1):
-            ws.column_dimensions[ws.cell(row=1, column=col).column_letter].width = width
-
-        for row in ws.iter_rows(min_row=2, max_row=ws.max_row, min_col=1, max_col=len(headers)):
-            for cell in row:
-                cell.border = thin_border
-
-        buffer = io.BytesIO()
-        wb.save(buffer)
-        buffer.seek(0)
+        tipo = (request.query_params.get('tipo') or 'cups').lower()
+        content, filename = build_plantilla_excel(tipo)
         response = HttpResponse(
-            buffer.getvalue(),
+            content,
             content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         )
-        response['Content-Disposition'] = 'attachment; filename="plantilla_importar_clientes.xlsx"'
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
 
     @action(detail=False, methods=['post'], url_path='importar-excel')
     def importar_excel(self, request):
         """
         Importa clientes desde Excel.
-        Validación completa del archivo (fase 1); persistencia atómica solo si no hay errores (fase 2).
-
-        Columnas: Nombre completo, Tipo identificación (NIE/PAS/DNI/CIF), Nº identificación,
-        Cuenta bancaria, Dirección, Teléfono, Correo o carta o papel, Compañía anterior,
-        Compañía actual (selector), Producto, CUPS LUZ, CUPS GAS, Tipo cliente,
-        Mantenimiento (opcional si/no), Fibra (opcional; vacío permitido).
+        Query param o campo tipo: cups (default) | telefonia
         """
         archivo = request.FILES.get('archivo') or request.FILES.get('file')
+        tipo = (request.data.get('tipo') or request.query_params.get('tipo') or 'cups').lower()
 
         if not archivo:
             return Response(
@@ -1109,7 +883,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        result = run_excel_import(request, archivo)
+        result = run_excel_import(request, archivo, tipo=tipo)
         return Response(result['body'], status=result['http_status'])
 
     @action(detail=True, methods=['post'], url_path='subir-documentos')
