@@ -30,6 +30,8 @@ from .serializers import (
     _cambiar_estado_venta,
     _conteo_cups_cliente,
     _conteo_cups_cliente_empresa,
+    _cups_valores_cliente,
+    _cups_valores_cliente_empresa,
 )
 from .filters import ClienteFilter
 
@@ -210,6 +212,18 @@ def _cerrador_por_producto(cliente, cliente_empresa):
     return ''
 
 
+def _format_fecha_excel(dt):
+    if not dt:
+        return ''
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, timezone.get_current_timezone())
+    return timezone.localtime(dt).strftime('%d/%m/%Y %H:%M')
+
+
+def _carga_masiva_excel(cliente):
+    return 'SÍ' if cliente.creado_por_carga_masiva else 'NO'
+
+
 def _productos_para_excel(cliente):
     """
     Lista de dicts por producto del cliente para Excel. Estado y vendedor son POR PRODUCTO:
@@ -218,23 +232,28 @@ def _productos_para_excel(cliente):
     from apps.servicio.models import Servicio
     empresas = list(cliente.cliente_empresas.all())
     if empresas:
-        return [
-            {
+        filas = []
+        for ce in empresas:
+            cups_luz, cups_gas = _cups_valores_cliente_empresa(ce)
+            filas.append({
                 'empresa_nombre': (ce.empresa.nombre if ce.empresa else ''),
                 'servicio_nombre': (ce.servicio.nombre if ce.servicio else ''),
                 'producto': ce.producto or '',
                 'estado_venta': _estado_venta_por_producto(cliente, ce),
                 'vendedor': _vendedor_por_producto(cliente, ce),
                 'numero_cups': _conteo_cups_cliente_empresa(ce),
-            }
-            for ce in empresas
-        ]
+                'cups_luz': cups_luz,
+                'cups_gas': cups_gas,
+                'fecha_registra': ce.fecha_registra,
+            })
+        return filas
     servicio = Servicio.objects.filter(id=cliente.servicio_id).select_related('empresa').first() if cliente.servicio_id else None
     empresa_nombre = servicio.empresa.nombre if servicio and servicio.empresa_id else ''
     servicio_nombre = servicio.nombre if servicio else ''
     producto = (cliente.producto or '').strip()
     estado_venta = _estado_venta_cliente(cliente)
     vendedor = _vendedor_nombre_cliente(cliente) or ''
+    cups_luz, cups_gas = _cups_valores_cliente(cliente)
     return [{
         'empresa_nombre': empresa_nombre,
         'servicio_nombre': servicio_nombre,
@@ -242,6 +261,9 @@ def _productos_para_excel(cliente):
         'estado_venta': estado_venta,
         'vendedor': vendedor,
         'numero_cups': _conteo_cups_cliente(cliente),
+        'cups_luz': cups_luz,
+        'cups_gas': cups_gas,
+        'fecha_registra': cliente.fecha_registro,
     }]
 
 
@@ -723,9 +745,8 @@ class ClienteViewSet(viewsets.ModelViewSet):
     def exportar_excel(self, request):
         """
         Exporta clientes a Excel: una fila por producto.
-        Columnas: NOMBRE, TIPO IDENTIFICACIÓN, NÚMERO IDENTIFICACIÓN, TELÉFONO, CORREO,
-        NÚMERO DE CUPS, SERVICIO, COMPAÑÍA ACTUAL, TIPO PRODUCTO, ESTADO VENTA, VENDEDOR.
-        Estado de venta y vendedor por producto. Datos del cliente unificados con merge vertical.
+        Datos del cliente (nombre, identificación, fechas de cliente, carga masiva) con merge vertical.
+        Por producto: CUPS, servicio, compañía, fecha de producto, estado y vendedor.
         """
         queryset = self.filter_queryset(self.get_queryset())
         wb = Workbook()
@@ -735,24 +756,41 @@ class ClienteViewSet(viewsets.ModelViewSet):
         def _mayus(s):
             return (s or '').strip().upper() if isinstance(s, str) else str(s or '').upper()
 
-        # SERVICIO = antes "Tipo de empresa"; COMPAÑÍA ACTUAL = antes "Tipo de servicio"; orden: SERVICIO | COMPAÑÍA ACTUAL | TIPO PRODUCTO
+        # Columnas 1-7: datos del cliente (merge si varios productos)
         headers = [
             'NOMBRE', 'TIPO IDENTIFICACIÓN', 'NÚMERO IDENTIFICACIÓN', 'TELÉFONO', 'CORREO ELECTRÓNICO O CARTA',
-            'NÚMERO DE CUPS', 'SERVICIO', 'COMPAÑÍA ACTUAL', 'TIPO PRODUCTO',
+            'FECHA CREACIÓN CLIENTE', 'CARGA MASIVA',
+            'NÚMERO DE CUPS', 'CUPS LUZ', 'CUPS GAS',
+            'SERVICIO', 'COMPAÑÍA ACTUAL', 'TIPO PRODUCTO', 'FECHA CREACIÓN PRODUCTO',
             'ESTADO VENTA', 'VENDEDOR',
         ]
         ws.append(headers)
 
-        # Rango de filas por cliente para merge (columnas 1-5)
-        merge_ranges = []  # [(start_row, end_row), ...]
+        CLIENT_MERGE_COLS = 7
+        merge_ranges = []
         data_row = 2
+        fecha_cliente = ''
+        carga_masiva = ''
 
         for c in queryset:
             productos = _productos_para_excel(c)
             start_row = data_row
+            fecha_cliente = _format_fecha_excel(c.fecha_registro)
+            carga_masiva = _carga_masiva_excel(c)
             for idx, prod in enumerate(productos):
                 estado_venta = _formatear_estado_venta(prod['estado_venta']) if prod.get('estado_venta') else ''
                 vendedor = prod.get('vendedor') or ''
+                fila_producto = [
+                    prod.get('numero_cups', 0),
+                    (prod.get('cups_luz') or '').strip(),
+                    (prod.get('cups_gas') or '').strip(),
+                    _mayus(prod['empresa_nombre']),
+                    _mayus(prod['servicio_nombre']),
+                    _mayus(prod['producto']),
+                    _format_fecha_excel(prod.get('fecha_registra')),
+                    _mayus(estado_venta),
+                    _mayus(vendedor),
+                ]
                 if idx == 0:
                     ws.append([
                         _mayus(c.nombre),
@@ -760,30 +798,18 @@ class ClienteViewSet(viewsets.ModelViewSet):
                         _mayus(c.numero_identificacion),
                         _mayus(c.telefono),
                         _mayus(c.correo_electronico_o_carta),
-                        prod.get('numero_cups', 0),
-                        _mayus(prod['empresa_nombre']),
-                        _mayus(prod['servicio_nombre']),
-                        _mayus(prod['producto']),
-                        _mayus(estado_venta),
-                        _mayus(vendedor),
+                        fecha_cliente,
+                        carga_masiva,
+                        *fila_producto,
                     ])
                 else:
-                    ws.append([
-                        '', '', '', '', '',
-                        prod.get('numero_cups', 0),
-                        _mayus(prod['empresa_nombre']),
-                        _mayus(prod['servicio_nombre']),
-                        _mayus(prod['producto']),
-                        _mayus(estado_venta),
-                        _mayus(vendedor),
-                    ])
+                    ws.append([''] * CLIENT_MERGE_COLS + fila_producto)
                 data_row += 1
             if len(productos) > 1:
                 merge_ranges.append((start_row, data_row - 1))
 
-        # Unificación visual: merge vertical de celdas de datos del cliente (columnas 1-5)
         for start_row, end_row in merge_ranges:
-            for col in range(1, 6):
+            for col in range(1, CLIENT_MERGE_COLS + 1):
                 ws.merge_cells(start_row=start_row, start_column=col, end_row=end_row, end_column=col)
 
         # Estilo profesional: encabezado en negrita y fondo
@@ -802,7 +828,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
             cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
             cell.border = thin_border
 
-        column_widths = [22, 18, 20, 14, 28, 14, 22, 22, 22, 16, 22]
+        column_widths = [22, 18, 20, 14, 28, 20, 14, 14, 24, 24, 22, 22, 22, 20, 16, 22]
         for col, width in enumerate(column_widths, start=1):
             ws.column_dimensions[ws.cell(row=1, column=col).column_letter].width = width
 

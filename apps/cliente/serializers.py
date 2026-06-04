@@ -252,6 +252,42 @@ def _conteo_cups_cliente(cliente):
     return count
 
 
+def _cups_valores_desde_respuestas(respuestas_iter):
+    """Extrae CUPS LUZ y CUPS GAS desde respuestas de formulario activas."""
+    cups_luz = ''
+    cups_gas = ''
+    for r in respuestas_iter:
+        if r.estado != '1':
+            continue
+        if not _es_campo_cups(r.nombre_campo):
+            continue
+        val = (r.respuesta_campo or '').strip()
+        if not val:
+            continue
+        n = (r.nombre_campo or '').lower()
+        if 'gas' in n:
+            cups_gas = val
+        elif 'luz' in n:
+            cups_luz = val
+        elif not cups_luz:
+            cups_luz = val
+    return cups_luz, cups_gas
+
+
+def _cups_valores_cliente_empresa(cliente_empresa):
+    return _cups_valores_desde_respuestas(cliente_empresa.respuestas_formulario.all())
+
+
+def _cups_valores_cliente(cliente):
+    ces_activos = {ce.pk for ce in cliente.cliente_empresas.all()}
+    respuestas = [
+        r for r in cliente.respuestas_formulario.all()
+        if r.estado == '1'
+        and (r.cliente_empresa_id is None or r.cliente_empresa_id in ces_activos)
+    ]
+    return _cups_valores_desde_respuestas(respuestas)
+
+
 def _conteo_productos_por_servicio(cliente):
     """Cuenta ClienteEmpresa activos por tipo de servicio (Energía, ONG, Telefonía)."""
     counts = {s: 0 for s in SERVICIOS_CONTEO_LISTADO}
@@ -994,7 +1030,6 @@ class ClienteActualizarProductoSerializer(serializers.Serializer):
         recibio_vendedor = False
         recibio_cerrador = False
         user = self.context['request'].user
-        es_admin = getattr(user, 'perfil', None) == 'admin' or getattr(user, 'is_superuser', False)
         for item in respuestas:
             nombre = (item.get('nombre_campo') or '').strip()
             es_comercial = ('vendedor' in norm(nombre) or 'comercial' in norm(nombre))
@@ -1004,7 +1039,7 @@ class ClienteActualizarProductoSerializer(serializers.Serializer):
                     vendedor_id_val = int(str(item.get('respuesta_campo', '')).strip())
                 except (ValueError, TypeError):
                     vendedor_id_val = None
-            elif 'cerrador' in norm(nombre) and es_admin:
+            elif 'cerrador' in norm(nombre):
                 recibio_cerrador = True
                 try:
                     cerrador_id_val = int(str(item.get('respuesta_campo', '')).strip())
