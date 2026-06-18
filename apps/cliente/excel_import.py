@@ -94,8 +94,6 @@ def _infer_columna_excel_desde_mensaje(msg):
         return 'Número identificación'
     if 'cuenta bancaria' in m:
         return 'Cuenta bancaria'
-    if 'nif' in m or ('identificaci' in m and 'fiscal' in m):
-        return 'NIF'
     if 'correo' in m or 'carta' in m or 'papel' in m:
         return 'Correo o carta o papel'
     if 'servicio' in m and 'id' in m:
@@ -449,50 +447,6 @@ def _validar_cuenta_bancaria_duplicada_import(cuenta_bancaria, numero_identifica
     return None
 
 
-def _nombres_campo_nif():
-    return [
-        'nif', 'NIF',
-        'Número de Identificación Fiscal', 'Numero de Identificacion Fiscal',
-        'número de identificación fiscal', 'numero de identificacion fiscal',
-    ]
-
-
-def _resolver_nombre_campo_nif(servicio_id, producto, servicio_obj, campos_tipo_cliente_qs=None):
-    """Nombre del campo NIF configurado en el formulario (Datos base)."""
-    norm_nif = lambda s: (s or '').lower().replace(' ', '_')
-    patrones = _nombres_campo_nif()
-    if servicio_id and servicio_obj:
-        for c in get_campos_formulario(servicio_obj.empresa_id, servicio_id, producto or None):
-            if any(norm_nif(c.nombre) == norm_nif(p) for p in patrones):
-                return c.nombre
-    q_nif = Q()
-    for n in patrones:
-        q_nif |= Q(nombre__iexact=n)
-    campo = CampoForm.objects.filter(
-        fecha_elimina__isnull=True,
-    ).filter(q_nif).order_by('id').first()
-    if campo:
-        return campo.nombre
-    return 'NIF'
-
-
-def _parse_cups_row_tail(row):
-    """Columnas finales del Excel CUPS; compatible con plantillas sin columna NIF."""
-    if len(row) >= 14:
-        return {
-            'cups_luz': _to_str(row[10]),
-            'cups_gas': _to_str(row[11]),
-            'nif': _to_str(row[12]),
-            'tipo_cliente_raw': _to_str(row[13]),
-        }
-    return {
-        'cups_luz': _to_str(row[10]) if len(row) > 10 else '',
-        'cups_gas': _to_str(row[11]) if len(row) > 11 else '',
-        'nif': '',
-        'tipo_cliente_raw': _to_str(row[12]) if len(row) > 12 else '',
-    }
-
-
 def _tipo_servicio_cups(producto, servicio):
     """Determina tipo LUZ / GAS / LUZ Y GAS según producto o nombre de servicio."""
     tipo_norm = _norm_key(producto)
@@ -712,11 +666,9 @@ def _validate_row(row_idx, row, ctx, request, cuenta_filas):
     compania_ant = _to_str(row[7]) if len(row) > 7 else ''
     compania_act_raw = _to_str(row[8]) if len(row) > 8 else ''
     producto_raw = _to_str(row[9]) if len(row) > 9 else ''
-    tail = _parse_cups_row_tail(row)
-    cups_luz = tail['cups_luz']
-    cups_gas = tail['cups_gas']
-    nif = tail['nif']
-    tipo_cliente_raw = tail['tipo_cliente_raw']
+    cups_luz = _to_str(row[10]) if len(row) > 10 else ''
+    cups_gas = _to_str(row[11]) if len(row) > 11 else ''
+    tipo_cliente_raw = _to_str(row[12]) if len(row) > 12 else ''
 
     servicio = None
     compania_act = ''
@@ -757,14 +709,6 @@ def _validate_row(row_idx, row, ctx, request, cuenta_filas):
         respuestas_import.append({
             'nombre_campo': nombre_campo_tipo,
             'respuesta_campo': tipo_cliente,
-        })
-    if nif:
-        nombre_campo_nif = _resolver_nombre_campo_nif(
-            servicio_id, producto, srv_tc, ctx['campos_tipo_cliente'],
-        )
-        respuestas_import.append({
-            'nombre_campo': nombre_campo_nif,
-            'respuesta_campo': nif,
         })
 
     payload = {
@@ -2029,7 +1973,7 @@ def build_plantilla_excel(tipo=TIPO_IMPORT_CUPS):
         headers = [
             'Nombre completo', 'Tipo identificación', 'Número identificación', 'Cuenta bancaria',
             'Dirección', 'Teléfono', 'Correo o carta o papel', 'Compañía anterior',
-            'Compañía actual', 'Producto', 'CUPS LUZ', 'CUPS GAS', 'NIF', 'Tipo cliente',
+            'Compañía actual', 'Producto', 'CUPS LUZ', 'CUPS GAS', 'Tipo cliente',
         ]
         ws.append(headers)
         for col, _ in enumerate(headers, start=1):
@@ -2054,7 +1998,7 @@ def build_plantilla_excel(tipo=TIPO_IMPORT_CUPS):
             'Juan Pérez', 'DNI', '12345678A', 'ES12 3456 7890 1234 5678 90',
             'Calle Ejemplo 123', '600123456', 'ejemplo@correo.com',
             'Empresa anterior S.L.', 'Nombre compañía actual',
-            primer_producto or '', 'ES0021000000000000AA', '', '12345678Z', '',
+            primer_producto or '', '', '', '',
         ])
 
         ws_opciones = wb.create_sheet('Opciones', 1)
@@ -2101,9 +2045,6 @@ def build_plantilla_excel(tipo=TIPO_IMPORT_CUPS):
             ws_opciones.cell(row=row_tc, column=6, value=v)
             row_tc += 1
 
-        ws_opciones['H1'] = 'NIF'
-        ws_opciones['H2'] = 'Número de Identificación Fiscal (campo opcional de Datos base)'
-
         tipo_opts = ','.join(v[0] for v in TIPO_IDENTIFICACION)
         dv_tipo = DataValidation(type='list', formula1=f'"{tipo_opts}"', allow_blank=True)
         dv_tipo.add('B2:B1000')
@@ -2130,10 +2071,10 @@ def build_plantilla_excel(tipo=TIPO_IMPORT_CUPS):
             dv_tc = DataValidation(
                 type='list', formula1=f"Opciones!$F$2:$F${n_tc}", allow_blank=True,
             )
-            dv_tc.add('N2:N1000')
+            dv_tc.add('M2:M1000')
             ws.add_data_validation(dv_tc)
 
-        column_widths = [22, 18, 18, 28, 28, 14, 24, 22, 28, 18, 20, 20, 16, 18]
+        column_widths = [22, 18, 18, 28, 28, 14, 24, 22, 28, 18, 20, 20, 18]
         filename = 'importarmasivo_cups.xlsx'
 
     for col, width in enumerate(column_widths, start=1):
