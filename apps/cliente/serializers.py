@@ -26,6 +26,23 @@ def _validar_cuenta_bancaria(val):
     return nums >= 22 and lets >= 2
 
 
+def _tiene_familiar_en_compania(respuestas):
+    """True si el checkbox «Tiene un familiar en la compañía» está marcado en respuestas del formulario."""
+    if not respuestas:
+        return False
+    norm = lambda s: (s or '').lower().replace(' ', '_')
+    for item in respuestas:
+        nombre = (item.get('nombre_campo') or '').strip()
+        nk = norm(nombre)
+        if nk == norm('Tiene un familiar en la compañía') or (
+            'familiar' in nk and 'compania' in nk.replace('ñ', 'n')
+        ):
+            val = str(item.get('respuesta_campo', '')).lower().strip()
+            if val in ('1', 'si', 'true', 'yes'):
+                return True
+    return False
+
+
 class FormularioClienteSerializer(serializers.ModelSerializer):
     class Meta:
         model = FormularioCliente
@@ -532,7 +549,11 @@ class ClienteCreateSerializer(serializers.Serializer):
                 'cuenta_bancaria': 'La cuenta bancaria debe tener mínimo 22 números y 2 letras.'
             })
         if cuenta and not self.context.get('importar_excel_upsert'):
-            if Cliente.objects.filter(
+            permitir_cuenta_duplicada = (
+                not self.context.get('importar_excel')
+                and _tiene_familiar_en_compania(attrs.get('respuestas', []))
+            )
+            if not permitir_cuenta_duplicada and Cliente.objects.filter(
                 cuenta_bancaria__iexact=cuenta,
                 estado='1',
                 fecha_elimina__isnull=True,
