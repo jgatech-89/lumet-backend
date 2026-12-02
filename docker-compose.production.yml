@@ -1,0 +1,58 @@
+# Producción en una sola EC2: API (gunicorn) y Postgres en contenedores. Las variables salen de
+# .env.production en el servidor (nunca en el repo). Ver docs/despliegue.md.
+#
+#   docker compose -f docker-compose.production.yml up -d db
+#   docker compose -f docker-compose.production.yml run --rm migrate   # antes de cada versión
+#   docker compose -f docker-compose.production.yml up -d --build web
+
+name: lumet
+
+# Como mucho 3 archivos de 10 MB por contenedor: sin límite los logs llenan el disco.
+x-logs: &logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app: &app
+  logging: *logs
+  build:
+    context: .
+    dockerfile: Dockerfile.production
+  image: lumet-backend:production
+  env_file: .env.production
+  environment:
+    DB_HOST: db
+  volumes:
+    - media:/app/media
+  restart: unless-stopped
+  depends_on:
+    - db
+
+services:
+  web:
+    <<: *app
+    ports:
+      - "8000:8000"
+
+  migrate:
+    <<: *app
+    command: python manage.py migrate --noinput
+    restart: "no"
+    profiles: ["migrate"]
+
+  # Sin puerto publicado: solo la API llega a la base, por la red interna de compose.
+  db:
+    logging: *logs
+    image: postgres:16-alpine
+    env_file: .env.production
+    environment:
+      POSTGRES_DB: lumet_db
+      POSTGRES_USER: lumet_user
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media:

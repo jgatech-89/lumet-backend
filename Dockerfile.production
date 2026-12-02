@@ -1,0 +1,24 @@
+# Imagen de producción. El Dockerfile de al lado es el de desarrollo (runserver).
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --upgrade pip && pip install -r requirements.txt
+
+COPY . .
+
+# Sin root. media/ se crea aquí con dueño app para que el volumen herede esos permisos.
+RUN useradd --create-home --uid 1000 app && mkdir -p media && chown -R app:app media
+USER app
+
+EXPOSE 8000
+
+# ponytail: 1 worker con 4 hilos porque los códigos de login viven en LocMemCache (memoria de
+# un proceso). Con más workers el código se crea en uno y se valida en otro. Para escalar,
+# pasar CACHES a Redis o DatabaseCache y subir --workers.
+CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "--timeout", "60", "--access-logfile", "-"]

@@ -9,3 +9,4 @@ django-filter>=23.0
 resend>=2.0.0
 reportlab>=4.0.0
 openpyxl>=3.1.0
+gunicorn>=22.0
